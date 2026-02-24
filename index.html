@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Study Tracker</title>
+  <meta charset="UTF-8">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    body { font-family: Arial; padding:20px; background:#f4f6f9; }
+    h1 { text-align:center; }
+    input, button { padding:8px; margin:5px; }
+    .card { background:white; padding:15px; margin-top:15px; border-radius:8px; }
+    #adminPanel { display:none; }
+    #dashboard { display:none; }
+    canvas { max-width:600px; }
+  </style>
+</head>
+
+<body>
+
+<h1>Study Tracker</h1>
+
+<div id="loginCard" class="card">
+  <h3>Login</h3>
+  <input type="email" id="email" placeholder="Email"><br>
+  <input type="password" id="password" placeholder="Password"><br>
+  <button onclick="login()">Login</button>
+  <button onclick="signup()">Sign Up</button>
+</div>
+
+<div id="dashboard" class="card">
+  <h3>Welcome <span id="userEmail"></span></h3>
+
+  <h4>Add Study Entry</h4>
+  <input type="text" id="subject" placeholder="Subject">
+  <input type="number" id="hours" placeholder="Hours">
+  <button onclick="addStudy()">Add</button>
+
+  <h4>Total Hours: <span id="totalHours">0</span></h4>
+  <h4>Streak: <span id="streak">0</span> days</h4>
+  <h4>Weekly Average: <span id="weeklyAvg">0</span> hrs</h4>
+
+  <canvas id="myChart"></canvas>
+
+  <h4>Pomodoro Timer</h4>
+  <button onclick="startPomodoro()">Start 45 Min</button>
+  <h3 id="timer">45:00</h3>
+
+  <button onclick="logout()">Logout</button>
+</div>
+
+<div id="adminPanel" class="card">
+  <h3>Admin Leaderboard</h3>
+  <ul id="leaderboard"></ul>
+</div>
+
+<script type="module">
+
+// Import the functions you need from the SDKs you need
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/12.9.0/firebase-app.js";
+// FIREBASE SERVICES
+import { getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword, onAuthStateChanged, signOut } 
+from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
+
+import { getFirestore, collection, addDoc, query, where, getDocs } 
+from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+
+const auth = getAuth();
+const db = getFirestore();
+
+const ADMIN_EMAIL = "studymaterial050706@gmail.com";
+
+let currentUser = null;
+let studyData = [];
+let timerInterval;
+let timeLeft = 45 * 60;
+let isBreak = false;
+
+// AUTH SYSTEM
+window.signup = async function() {
+  const email = emailInput();
+  const password = passwordInput();
+  await createUserWithEmailAndPassword(auth, email, password);
+};
+
+window.login = async function() {
+  const email = emailInput();
+  const password = passwordInput();
+  await signInWithEmailAndPassword(auth, email, password);
+};
+
+window.logout = async function() {
+  await signOut(auth);
+};
+
+onAuthStateChanged(auth, async (user) => {
+  if (user) {
+    currentUser = user;
+    document.getElementById("loginCard").style.display = "none";
+    document.getElementById("dashboard").style.display = "block";
+    document.getElementById("userEmail").innerText = user.email;
+    loadUserData();
+
+    if (user.email === ADMIN_EMAIL) {
+      document.getElementById("adminPanel").style.display = "block";
+      loadLeaderboard();
+    }
+  } else {
+    document.getElementById("dashboard").style.display = "none";
+    document.getElementById("loginCard").style.display = "block";
+    document.getElementById("adminPanel").style.display = "none";
+  }
+});
+
+// ADD STUDY ENTRY
+window.addStudy = async function() {
+  const subject = document.getElementById("subject").value;
+  const hours = Number(document.getElementById("hours").value);
+
+  await addDoc(collection(db, "studies"), {
+    email: currentUser.email,
+    subject: subject,
+    hours: hours,
+    date: new Date().toISOString().split("T")[0]
+  });
+
+  loadUserData();
+};
+
+// LOAD USER DATA
+async function loadUserData() {
+  const q = query(collection(db, "studies"), where("email", "==", currentUser.email));
+  const snapshot = await getDocs(q);
+
+  studyData = [];
+  let total = 0;
+
+  snapshot.forEach(doc => {
+    studyData.push(doc.data());
+    total += doc.data().hours;
+  });
+
+  document.getElementById("totalHours").innerText = total;
+
+  calculateWeeklyAverage();
+  calculateStreak();
+  drawChart();
+}
+
+// WEEKLY AVERAGE
+function calculateWeeklyAverage() {
+  const last7 = studyData.slice(-7);
+  let total = last7.reduce((sum, item) => sum + item.hours, 0);
+  let avg = (total / 7).toFixed(2);
+  document.getElementById("weeklyAvg").innerText = avg;
+}
+
+// STREAK
+function calculateStreak() {
+  let streak = new Set(studyData.map(d => d.date)).size;
+  document.getElementById("streak").innerText = streak;
+}
+
+// LEADERBOARD (ADMIN ONLY)
+async function loadLeaderboard() {
+  const snapshot = await getDocs(collection(db, "studies"));
+  let totals = {};
+
+  snapshot.forEach(doc => {
+    const data = doc.data();
+    totals[data.email] = (totals[data.email] || 0) + data.hours;
+  });
+
+  let sorted = Object.entries(totals).sort((a,b)=>b[1]-a[1]);
+
+  const ul = document.getElementById("leaderboard");
+  ul.innerHTML = "";
+
+  sorted.forEach(user=>{
+    const li = document.createElement("li");
+    li.innerText = `${user[0]} - ${user[1]} hrs`;
+    ul.appendChild(li);
+  });
+}
+
+// CHART
+function drawChart() {
+  const ctx = document.getElementById('myChart');
+  new Chart(ctx, {
+    type: 'bar',
+    data: {
+      labels: studyData.map(d=>d.date),
+      datasets: [{
+        label: 'Hours',
+        data: studyData.map(d=>d.hours)
+      }]
+    }
+  });
+}
+
+// 45 MIN POMODORO + 5 MIN BREAK + SOUND + AUTO LOG
+window.startPomodoro = function() {
+  clearInterval(timerInterval);
+  timeLeft = 45 * 60;
+  isBreak = false;
+  runTimer();
+};
+
+function runTimer() {
+  timerInterval = setInterval(()=>{
+    timeLeft--;
+
+    let m = Math.floor(timeLeft/60);
+    let s = timeLeft%60;
+
+    document.getElementById("timer").innerText =
+      `${m.toString().padStart(2,'0')}:${s.toString().padStart(2,'0')}`;
+
+    if(timeLeft<=0){
+      clearInterval(timerInterval);
+      beep();
+
+      if(!isBreak){
+        autoLogStudy();
+        alert("45 Min Done! 5 Min Break Starts");
+        isBreak=true;
+        timeLeft = 5*60;
+        runTimer();
+      } else {
+        alert("Break Over!");
+      }
+    }
+  },1000);
+}
+
+// SOUND
+function beep(){
+  const audio = new Audio("https://actions.google.com/sounds/v1/alarms/beep_short.ogg");
+  audio.play();
+}
+
+// AUTO LOG 0.75 HOURS
+async function autoLogStudy(){
+  await addDoc(collection(db,"studies"),{
+    email: currentUser.email,
+    subject: "Pomodoro Session",
+    hours: 0.75,
+    date: new Date().toISOString().split("T")[0]
+  });
+  loadUserData();
+}
+
+function emailInput(){ return document.getElementById("email").value; }
+function passwordInput(){ return document.getElementById("password").value; }
+  // TODO: Add SDKs for Firebase products that you want to use
+  // https://firebase.google.com/docs/web/setup#available-libraries
+
+  // Your web app's Firebase configuration
+  const firebaseConfig = {
+    apiKey: "AIzaSyCgw1eChoEoUw6iL9j_WZVGV7E-Y1UXvKQ",
+    authDomain: "study-tracker-app-41b86.firebaseapp.com",
+    projectId: "study-tracker-app-41b86",
+    storageBucket: "study-tracker-app-41b86.firebasestorage.app",
+    messagingSenderId: "1013967955260",
+    appId: "1:1013967955260:web:64769395ab21482fe26a39"
+  };
+
+  // Initialize Firebase
+  const app = initializeApp(firebaseConfig);
+let timerInterval;
+let timeLeft = 45 * 60; // 45 minutes
+
+function startPomodoro() {
+  clearInterval(timerInterval);
+  timeLeft = 45 * 60;
+
+  timerInterval = setInterval(() => {
+    timeLeft--;
+
+    let minutes = Math.floor(timeLeft / 60);
+    let seconds = timeLeft % 60;
+
+    document.getElementById("timer").innerText =
+      `${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`;
+
+    if (timeLeft <= 0) {
+      clearInterval(timerInterval);
+      alert("Pomodoro session complete! 🎉");
+    }
+  }, 1000);
+}
+// Replace this line with the firebase script you copied earlier
+
+</script>
+
+</body>
+</html>
